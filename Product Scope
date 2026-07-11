@@ -1,0 +1,170 @@
+# Multi-Family Service Scheduling Platform — Product Scope v0.1
+
+## Vision
+
+A scheduling and job-management platform for painting, maintenance, and cleaning
+companies serving multi-family (apartment community) clients. Each service
+company is a **tenant** with its own isolated data, users, and branding. Three
+kinds of people use the product:
+
+- **Admin** — the service company's office/owner (you, today). Full control.
+- **Contractor** — a worker who gets assigned units and reports on them.
+- **Client** — property management staff at an apartment community, who
+  request or add units needing service.
+
+Because this is meant to be sold to other companies, every piece of data has
+to be scoped to a company from day one. Retrofitting multi-tenancy later is
+far more painful than designing for it now.
+
+---
+
+## Roles & Permissions
+
+| Action | Admin | Contractor | Client |
+|---|---|---|---|
+| Create/edit company settings, users | ✅ | ❌ | ❌ |
+| Add properties | ✅ | ❌ | ❌ (unless granted) |
+| Request a unit for service | ✅ | ❌ | ✅ (their properties only) |
+| Approve/schedule a requested unit | ✅ | ❌ | ❌ |
+| Assign a contractor to a unit | ✅ | ❌ | ❌ |
+| View full day/week schedule, all properties | ✅ | ❌ | ❌ |
+| View only their own assigned units | ✅ | ✅ | — |
+| View only their own property's units | ✅ | — | ✅ |
+| Check in / mark in-progress | ✅ | ✅ (own units) | ❌ |
+| Add photos to a unit | ✅ | ✅ (own units) | ✅ (on request, e.g. "here's what needs fixing") |
+| Mark unit complete | ✅ | ✅ (own units) | ❌ |
+| See pricing / rates | ✅ | ❌ (unless you want them to) | ❌ (unless you want them to) |
+| Generate invoices | ✅ | ❌ | ❌ |
+| View invoice/billing status | ✅ | ❌ | ✅ (their own, read-only) |
+
+A client should almost never see another client's property, and a contractor
+should almost never see another contractor's jobs — this is the core
+guarantee the real system has to make, which is exactly what today's artifact
+*cannot* make (no auth, shared storage is all-or-nothing).
+
+---
+
+## Core Data Model
+
+```
+Company
+  id, name, plan, created_at
+
+User
+  id, company_id, role (admin | contractor | client), name, email, phone,
+  password_hash (or magic-link/passwordless), status (active/invited)
+
+Property
+  id, company_id, name, address
+
+ClientAccess
+  user_id, property_id        -- which client sees which properties
+                                  (a client can be scoped to 1 or many)
+
+ContractorProfile
+  user_id, pay_rate (optional), specialties (painting/maintenance/cleaning)
+
+Job  (this is today's "unit" concept, upgraded)
+  id, company_id, property_id, unit_number, service_type,
+  unit_style (nullable — painting/cleaning only),
+  requested_by (user_id, nullable if admin-created),
+  assigned_contractor_id (nullable until scheduled),
+  scheduled_date,
+  status: requested → scheduled → in_progress → complete → invoiced,
+  notes, rate (nullable, admin-set),
+  created_at, updated_at
+
+Photo
+  id, job_id, uploaded_by (user_id), url, tag (scope/before/after/extra),
+  created_at
+
+Invoice
+  id, company_id, property_id, period_start, period_end, status, total
+InvoiceLineItem
+  invoice_id, job_id, description, amount
+
+NotificationLog
+  id, job_id, contractor_id, channel (sms), sent_at, status
+```
+
+Every table that isn't `Company` itself carries `company_id` (directly or via
+a parent), and every single query in the real backend filters by it. That's
+the actual mechanism that makes this safe to sell — not a login screen by
+itself, but consistent server-side scoping behind that login.
+
+---
+
+## Portal Scope (MVP for each)
+
+### Admin / Office Portal (evolves from what we already built)
+- Day/week schedule view — keep the UI you already have
+- Approve incoming client requests → assign contractor + date
+- Manage properties, contractors, clients (invite by email/phone)
+- Set rates per service type (feeds invoicing later)
+- Generate a simple invoice per property per period from completed jobs
+
+### Contractor Portal
+- Log in, see **only** units assigned to them, grouped by day
+- Check in (marks `in_progress`) when they arrive
+- Add photos anytime — flag any as "extra scope" (outside the normal job)
+- Mark complete, which requires at least one photo (configurable)
+- No visibility into other contractors, pricing, or unrelated properties
+
+### Client Portal
+- Log in, see **only** their own property/properties
+- Submit a new unit request: unit #, service type, unit style (if
+  applicable), notes, optionally a photo of the issue
+- See status of units they've requested (requested/scheduled/in
+  progress/complete) — read-only past that point
+- No visibility into contractor assignments, rates, or other properties
+
+---
+
+## Notifications
+
+The tap-to-send SMS trick in the artifact was a workaround for having no
+backend. A real backend can send actual SMS via a provider like Twilio the
+moment a contractor is assigned or a job status changes — no taps required.
+That becomes trivial once there's a server.
+
+---
+
+## Suggested Tech Stack (for the real build)
+
+- **Frontend**: Next.js (one codebase, admin/contractor/client are just
+  different routes + permissions)
+- **Auth**: Supabase Auth or Clerk — handles roles, invites, sessions
+- **Database**: Postgres (Supabase or Neon) with row-level security scoped
+  by `company_id`
+- **File storage**: Supabase Storage or S3 for photos (real files, not
+  base64-in-a-KV-store like the current prototype)
+- **SMS**: Twilio
+- **Hosting**: Vercel
+- **Billing** (once you're selling to other companies): Stripe
+
+This is a real, ordinary SaaS stack — nothing exotic, well-trodden path.
+
+---
+
+## Suggested Roadmap
+
+1. **Data model + Admin app** — rebuild today's scheduler on the real stack
+   above, single-tenant to start (just your company), so you get a working
+   tool sooner and validate the workflow.
+2. **Contractor portal** — login, my-jobs, check-in/photos/complete.
+3. **Client portal** — property staff request/view units.
+4. **Real SMS notifications** via Twilio.
+5. **Invoicing** — rates + completed jobs → invoice generation.
+6. **Multi-tenant onboarding + billing** — the point where other companies
+   can actually sign up and pay for their own account.
+
+---
+
+## What I can't do here
+
+I can't stand up or host a real backend from this chat — no persistent
+server, no live database, no way to hand you a working login page today.
+What I *can* do next is start writing the actual application code (schema,
+auth setup, the admin rebuild) as a real project — that's a Claude Code job
+rather than a chat artifact, since it involves a real repo, a real database,
+and real deployment steps on your end (or a developer's).
